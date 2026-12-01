@@ -26,10 +26,12 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version: "24.22.2"
 
       - name: Install dependencies
-        run: npm install
+        run: |
+          npm install --global npm@12.2.3
+          npm install --no-package-lock
 
       - name: Create config
         run: |
