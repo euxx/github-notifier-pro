@@ -72,7 +72,7 @@ vi.mock("../src/lib/chrome-api.js", () => ({
 
 // Mock storage module
 const mockStorageFunctions = {
-  getToken: vi.fn(),
+  getToken: vi.fn().mockResolvedValue(null),
   setToken: vi.fn(),
   getUsername: vi.fn(),
   setUsername: vi.fn(),
@@ -298,6 +298,54 @@ describe("service-worker", () => {
   });
 
   describe("initialization", () => {
+    it.each([
+      { action: "markAsDone", notificationId: "123" },
+      { action: "markRepoAsDone", owner: "owner", repo: "repo" },
+      { action: "markAllAsDone" },
+    ])("handles the first $action while the worker restores the token", async (message) => {
+      const initialize = mockRuntime.onStartup.addListener.mock.calls.at(-1)[0];
+      await initialize();
+      let restoreToken, finishPoll;
+      mockStorageFunctions.getToken.mockReturnValueOnce(new Promise((r) => (restoreToken = r)));
+      mockGithub.getNotifications.mockReturnValueOnce(new Promise((r) => (finishPoll = r)));
+      mockGithub.isAuthenticated = true;
+      mockStorageFunctions.getNotifications.mockResolvedValue([
+        { id: "123", unread: true, repository: { full_name: "owner/repo" } },
+      ]);
+      mockGithub.markAsDone.mockImplementation(async () => {
+        expect(mockGithub.token).toBe("saved-token");
+      });
+
+      const startup = initialize();
+      const result = callHandler(message);
+      restoreToken("saved-token");
+      try {
+        expect(await result).toMatchObject({ success: true });
+        expect(mockGithub.markAsDone).toHaveBeenCalledTimes(1);
+      } finally {
+        finishPoll(null);
+        await startup;
+      }
+    });
+
+    it("logs out while a Done click is waiting for the saved token", async () => {
+      const initialize = mockRuntime.onStartup.addListener.mock.calls.at(-1)[0];
+      await initialize();
+      let restoreToken;
+      mockStorageFunctions.getToken.mockReturnValueOnce(new Promise((r) => (restoreToken = r)));
+      const startup = initialize();
+      const done = callHandler({ action: "markAsDone", notificationId: "123" });
+      await callHandler({ action: "logout" });
+      expect(mockStorageFunctions.clearAuthData).toHaveBeenCalled();
+      restoreToken("old-token");
+      await startup;
+      expect(await done).toMatchObject({
+        error: expect.stringContaining("Authentication changed"),
+      });
+      expect(mockGithub.token).toBeNull();
+      expect(mockGithub.markAsDone).not.toHaveBeenCalled();
+    });
+
     it("should register message listener on import", () => {
       expect(mockRuntime.onMessage.addListener).toHaveBeenCalled();
       expect(messageHandler).toBeDefined();

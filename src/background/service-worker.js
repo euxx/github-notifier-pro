@@ -103,6 +103,7 @@ const syncEngine = createSyncEngine({
  * close together when the service worker first loads.
  */
 let initializePromise = null;
+let tokenRestorePromise = null;
 
 async function initialize() {
   if (initializePromise) {
@@ -120,7 +121,15 @@ async function initialize() {
 
 async function doInitialize() {
   console.log("initialize() starting");
-  const token = await storage.getToken();
+  const generation = authGeneration;
+  tokenRestorePromise = storage.getToken();
+  let token;
+  try {
+    token = await tokenRestorePromise;
+  } finally {
+    tokenRestorePromise = null;
+  }
+  if (generation !== authGeneration) return;
   if (token) {
     github.token = token;
     void restoreUserInfo(token, authGeneration);
@@ -241,6 +250,19 @@ async function handleMessage(message) {
     throw new Error("Invalid message");
   }
 
+  // A Done click can wake the worker before its saved token is in memory.
+  if (
+    tokenRestorePromise &&
+    [
+      MESSAGE_TYPES.MARK_AS_DONE,
+      MESSAGE_TYPES.MARK_REPO_AS_DONE,
+      MESSAGE_TYPES.MARK_ALL_AS_DONE,
+    ].includes(message.action)
+  ) {
+    const generation = authGeneration;
+    await tokenRestorePromise;
+    if (generation !== authGeneration) throw new Error("Authentication changed. Please try again.");
+  }
   switch (message.action) {
     case MESSAGE_TYPES.LOGIN:
       return await handleLogin(message.authMethod, message.token);
