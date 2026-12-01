@@ -245,24 +245,30 @@ runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
+const notificationActions = new Set([
+  MESSAGE_TYPES.OPEN_NOTIFICATION,
+  MESSAGE_TYPES.OPEN_LATEST_COMMENT,
+  MESSAGE_TYPES.MARK_AS_READ,
+  MESSAGE_TYPES.MARK_REPO_AS_READ,
+  MESSAGE_TYPES.MARK_ALL_AS_READ,
+  MESSAGE_TYPES.MARK_AS_DONE,
+  MESSAGE_TYPES.MARK_REPO_AS_DONE,
+  MESSAGE_TYPES.MARK_ALL_AS_DONE,
+]);
+
+// A notification action can wake the worker before its saved token is in memory.
+async function waitForTokenRestore() {
+  const generation = authGeneration;
+  await tokenRestorePromise;
+  if (generation !== authGeneration) throw new Error("Authentication changed. Please try again.");
+}
+
 async function handleMessage(message) {
   if (!message || typeof message !== "object") {
     throw new Error("Invalid message");
   }
 
-  // A Done click can wake the worker before its saved token is in memory.
-  if (
-    tokenRestorePromise &&
-    [
-      MESSAGE_TYPES.MARK_AS_DONE,
-      MESSAGE_TYPES.MARK_REPO_AS_DONE,
-      MESSAGE_TYPES.MARK_ALL_AS_DONE,
-    ].includes(message.action)
-  ) {
-    const generation = authGeneration;
-    await tokenRestorePromise;
-    if (generation !== authGeneration) throw new Error("Authentication changed. Please try again.");
-  }
+  if (tokenRestorePromise && notificationActions.has(message.action)) await waitForTokenRestore();
   switch (message.action) {
     case MESSAGE_TYPES.LOGIN:
       return await handleLogin(message.authMethod, message.token);
@@ -823,11 +829,13 @@ notifications.onClicked.addListener(async (notificationId) => {
       return;
     }
     const githubNotifId = notificationId.slice(NOTIFICATION_ID_PREFIX.length);
+    if (tokenRestorePromise) await waitForTokenRestore();
     const generation = authGeneration;
     const token = github.token;
     const isCurrent = () => authGeneration === generation && github.token === token;
 
     const notification = (await storage.getNotifications()).find((n) => n.id === githubNotifId);
+    if (!isCurrent()) return;
     await safeClearNotification(notificationId);
     if (notification) {
       await openNotificationTab(notification, isCurrent);

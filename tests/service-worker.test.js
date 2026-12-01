@@ -299,34 +299,71 @@ describe("service-worker", () => {
 
   describe("initialization", () => {
     it.each([
-      { action: "markAsDone", notificationId: "123" },
-      { action: "markRepoAsDone", owner: "owner", repo: "repo" },
-      { action: "markAllAsDone" },
-    ])("handles the first $action while the worker restores the token", async (message) => {
-      const initialize = mockRuntime.onStartup.addListener.mock.calls.at(-1)[0];
-      await initialize();
-      let restoreToken, finishPoll;
-      mockStorageFunctions.getToken.mockReturnValueOnce(new Promise((r) => (restoreToken = r)));
-      mockGithub.getNotifications.mockReturnValueOnce(new Promise((r) => (finishPoll = r)));
-      mockGithub.isAuthenticated = true;
-      mockStorageFunctions.getNotifications.mockResolvedValue([
-        { id: "123", unread: true, repository: { full_name: "owner/repo" } },
-      ]);
-      mockGithub.markAsDone.mockImplementation(async () => {
-        expect(mockGithub.token).toBe("saved-token");
-      });
+      { action: "markAsDone", notificationId: "123", apiCall: mockGithub.markAsDone },
+      { action: "markRepoAsDone", owner: "owner", repo: "repo", apiCall: mockGithub.markAsDone },
+      { action: "markAllAsDone", apiCall: mockGithub.markAsDone },
+      { action: "markAsRead", notificationId: "123", apiCall: mockGithub.markAsRead },
+      {
+        action: "markRepoAsRead",
+        owner: "owner",
+        repo: "repo",
+        apiCall: mockGithub.markRepoAsRead,
+      },
+      { action: "markAllAsRead", apiCall: mockGithub.markAllAsRead },
+      {
+        action: "openNotification",
+        notificationId: "123",
+        apiCall: mockGithub.markAsRead,
+        opensTab: true,
+      },
+      {
+        action: "openLatestComment",
+        notificationId: "123",
+        apiCall: mockGithub.markAsRead,
+        opensTab: true,
+      },
+      {
+        action: "desktopClick",
+        notificationId: "123",
+        apiCall: mockGithub.markAsRead,
+        opensTab: true,
+      },
+    ])(
+      "handles the first $action while the worker restores the token",
+      async ({ apiCall, opensTab, ...message }) => {
+        const initialize = mockRuntime.onStartup.addListener.mock.calls.at(-1)[0];
+        await initialize();
+        let restoreToken, finishPoll;
+        mockStorageFunctions.getToken.mockReturnValueOnce(new Promise((r) => (restoreToken = r)));
+        mockGithub.getNotifications.mockReturnValueOnce(new Promise((r) => (finishPoll = r)));
+        mockGithub.isAuthenticated = true;
+        mockStorageFunctions.getNotifications.mockResolvedValue([
+          { id: "123", unread: true, repository: { full_name: "owner/repo" } },
+        ]);
+        const { action } = message;
+        let tokenAtCall;
+        apiCall.mockImplementationOnce(async () => {
+          tokenAtCall = mockGithub.token;
+        });
 
-      const startup = initialize();
-      const result = callHandler(message);
-      restoreToken("saved-token");
-      try {
-        expect(await result).toMatchObject({ success: true });
-        expect(mockGithub.markAsDone).toHaveBeenCalledTimes(1);
-      } finally {
-        finishPoll(null);
-        await startup;
-      }
-    });
+        const startup = initialize();
+        const result =
+          action === "desktopClick"
+            ? notificationClickHandler(NOTIFICATION_ID_PREFIX + message.notificationId)
+            : callHandler(message);
+        restoreToken("saved-token");
+        try {
+          const response = await result;
+          if (action !== "desktopClick") expect(response).toMatchObject({ success: true });
+          if (opensTab) expect(mockTabs.create).toHaveBeenCalledTimes(1);
+          expect(apiCall).toHaveBeenCalledTimes(1);
+          expect(tokenAtCall).toBe("saved-token");
+        } finally {
+          finishPoll(null);
+          await startup;
+        }
+      },
+    );
 
     it("logs out while a Done click is waiting for the saved token", async () => {
       const initialize = mockRuntime.onStartup.addListener.mock.calls.at(-1)[0];
@@ -335,6 +372,7 @@ describe("service-worker", () => {
       mockStorageFunctions.getToken.mockReturnValueOnce(new Promise((r) => (restoreToken = r)));
       const startup = initialize();
       const done = callHandler({ action: "markAsDone", notificationId: "123" });
+      const desktopClick = notificationClickHandler(NOTIFICATION_ID_PREFIX + "123");
       await callHandler({ action: "logout" });
       expect(mockStorageFunctions.clearAuthData).toHaveBeenCalled();
       restoreToken("old-token");
@@ -344,6 +382,9 @@ describe("service-worker", () => {
       });
       expect(mockGithub.token).toBeNull();
       expect(mockGithub.markAsDone).not.toHaveBeenCalled();
+      await desktopClick;
+      expect(mockNotifications.clear).not.toHaveBeenCalled();
+      expect(mockTabs.create).not.toHaveBeenCalled();
     });
 
     it("should register message listener on import", () => {
