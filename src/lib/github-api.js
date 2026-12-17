@@ -16,6 +16,7 @@ import {
 import { buildNotificationUrl } from "./url-builder.js";
 import { LRUCache, DEFAULT_LRU_CACHE_SIZE } from "./lru-cache.js";
 import { fetchWithTimeout, retryWithStrategy } from "./http.js";
+import { observeDoneRequest } from "./done-diagnostics.js";
 
 const FILTER_GIST_FILENAME = "github-notifier-pro-filters.json";
 
@@ -820,14 +821,18 @@ class GitHubAPI {
 
     const token = this.token;
     const headers = { ...this.headers };
+    let attempt = 0;
     const response = await retryWithStrategy(() => {
       if (this.token !== token || !isCurrent())
         throw new Error("Authentication changed. Please try again.");
-      return fetchWithTimeout(
+      const request = fetchWithTimeout(
         `${GITHUB_API_BASE}/notifications/threads/${threadId}`,
         { method: "DELETE", headers },
         API_TIMEOUTS.DEFAULT,
       );
+      attempt++;
+      observeDoneRequest(request, { threadId, attempt });
+      return request;
     }, RETRY_MUTATION_OPTIONS);
 
     if (this.token === token) this.updateRateLimit(response);

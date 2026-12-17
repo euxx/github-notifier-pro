@@ -3,6 +3,7 @@
  */
 
 import github from "../lib/github-api.js";
+import { recordDoneEvent, resetDoneSession } from "../lib/done-diagnostics.js";
 import * as storage from "../lib/storage.js";
 import { action, alarms, runtime, tabs, notifications } from "../lib/chrome-api.js";
 import {
@@ -126,6 +127,9 @@ async function doInitialize() {
   let token;
   try {
     token = await tokenRestorePromise;
+  } catch (error) {
+    void recordDoneEvent("auth.restore.failed");
+    throw error;
   } finally {
     tokenRestorePromise = null;
   }
@@ -236,24 +240,42 @@ alarms.onAlarm.addListener(async (alarm) => {
 });
 
 runtime.onMessage.addListener((message, sender, sendResponse) => {
+  const generation = authGeneration;
+  const respond = (result) => {
+    if (
+      result?.error &&
+      doneActions.has(message?.action) &&
+      (generation !== authGeneration || !github.token)
+    ) {
+      void recordDoneEvent("action.failed", {
+        action: message.action,
+        reason: generation !== authGeneration ? "session-changed" : "missing-token",
+      });
+    }
+    sendResponse(result);
+  };
   handleMessage(message)
-    .then(sendResponse)
+    .then(respond)
     .catch((error) => {
       console.error("Message handling error:", error);
-      sendResponse({ error: error.message });
+      respond({ error: error.message });
     });
   return true;
 });
 
+const doneActions = new Set([
+  MESSAGE_TYPES.MARK_AS_DONE,
+  MESSAGE_TYPES.MARK_REPO_AS_DONE,
+  MESSAGE_TYPES.MARK_ALL_AS_DONE,
+]);
+
 const notificationActions = new Set([
+  ...doneActions,
   MESSAGE_TYPES.OPEN_NOTIFICATION,
   MESSAGE_TYPES.OPEN_LATEST_COMMENT,
   MESSAGE_TYPES.MARK_AS_READ,
   MESSAGE_TYPES.MARK_REPO_AS_READ,
   MESSAGE_TYPES.MARK_ALL_AS_READ,
-  MESSAGE_TYPES.MARK_AS_DONE,
-  MESSAGE_TYPES.MARK_REPO_AS_DONE,
-  MESSAGE_TYPES.MARK_ALL_AS_DONE,
 ]);
 
 // A notification action can wake the worker before its saved token is in memory.
@@ -463,6 +485,7 @@ let authGeneration = 0;
 
 async function handleLogin(authMethod = "oauth", token = null) {
   authGeneration++;
+  resetDoneSession();
   try {
     if (!token) {
       throw new Error("Token is required");
@@ -501,6 +524,7 @@ async function handleLogin(authMethod = "oauth", token = null) {
 
 async function handleLogout() {
   authGeneration++;
+  resetDoneSession();
   // Gate the avatar cache BEFORE clearing storage. clearAuthData() bypasses
   // the avatar-cache writeQueue, so a later ensureAvatarsCached() — queued
   // from an in-flight runFetch — would otherwise repopulate the cache with
